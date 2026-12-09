@@ -10,10 +10,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      WORK: ${{ runner.temp }}/galar-build
       TURNIP: "0"
       VERSION: "102"
     steps:
+      - name: Set build directory
+        run: echo "WORK=$RUNNER_TEMP/galar-build" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
