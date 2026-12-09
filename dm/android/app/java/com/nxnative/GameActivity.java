@@ -22,6 +22,16 @@ public final class GameActivity extends NativeActivity implements InputManager.I
 
     @Override protected void onCreate(Bundle b) {
         autoSettings();   // before super.onCreate: NativeActivity starts the engine there
+        // Fold: refresh camera aspect at every cold launch. The camera is patched at startup.
+        if (!alive && "wide".equals(GameSettings.get(this, "DM_ASPECT"))) {
+            try {
+                android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+                getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+                int l = Math.max(dm.widthPixels, dm.heightPixels), s = Math.min(dm.widthPixels, dm.heightPixels);
+                if (s > 0) GameSettings.set(this, "DM_WIDE_RATIO",
+                    String.format(java.util.Locale.ROOT, "%.4f", (double) l / s));
+            } catch (RuntimeException e) { /* retain previous setting */ }
+        }
         // local play (hle_ldn.c) finds other phones by Wi-Fi broadcasts, which many phones drop without a multicast lock
         try { android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
               if (wm != null) { android.net.wifi.WifiManager.MulticastLock ml = wm.createMulticastLock("local play"); ml.setReferenceCounted(false); ml.acquire(); } } catch (Exception e) { }

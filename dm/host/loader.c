@@ -584,21 +584,24 @@ static const struct { const char *build, *game; uint64_t cull; } WIDE_SITES[] = 
 // The HUD kept 16:9 in the middle with Widescreen (DM_WIDE_HUD=0: stretched as before). Every ui2d layout's 2D camera takes its projection from a param block
 //   {u32 type, l, r, b, t, near, far} (SetProjection main+0x6851c0 → matrix main+0x684ef0, type 2 = orthographic, one path for every 2D camera): nine HUD blocks
 //   {2, -960, 960, -540, 540, 0.1, 800} and the default {2, -640, 640, -360, 360, ...} at main+0x203fac8, in read-only data at the same addresses in Sword and Shield
-//   1.3.2. Their left / right times k = the screen's ratio / (16/9): the layout lands 16:9 in the middle of the wider picture, whether the game renders 16:9 (stretched
-//   to the screen) or the screen's own shape (DM_WIDE_RENDER). Each block's 28 bytes are checked first. Not yet seen on a phone: full-screen fades and menu
-//   backgrounds now cover the middle 16:9 only
+//   1.3.2. Fit the original 16:9 layout inside the camera's aspect, without cropping: extend x on wide displays, y on narrow/foldable displays.
+//   Each block's 28 bytes are checked before writing. Full-screen fades and backgrounds may cover only the fitted UI area.
 static int wide_hud_patch(module_t *m, double ratio, const char *game) {
     const char *e = getenv("DM_WIDE_HUD"); if (e && !strcmp(e, "0")) return 0;
     static const uint64_t B[10] = { 0x205f484, 0x2060404, 0x2060420, 0x2060458, 0x20604d4, 0x20620b0, 0x2062724, 0x2068a88, 0x2074650, 0x203fac8 };
     static const float P1080[7] = { 0, -960.0f, 960.0f, -540.0f, 540.0f, 0.1f, 800.0f }, P720[7] = { 0, -640.0f, 640.0f, -360.0f, 360.0f, 0.1f, 800.0f };
+    if (!(ratio >= 1.0 && ratio <= 4.0)) return 0;
     float k = (float)(ratio / (16.0 / 9.0)); int n = 0;
+    float sx = k >= 1.0f ? k : 1.0f;
+    float sy = k < 1.0f ? 1.0f / k : 1.0f;
     for (unsigned i = 0; i < 10; i++) {
         const float *want = i == 9 ? P720 : P1080; uint8_t *p = m->base + B[i]; uint32_t type;
         if (B[i] + 28 > m->size) continue;
         memcpy(&type, p, 4); if (type != 2 || memcmp(p + 4, want + 1, 24)) continue;
-        float lr[2] = { want[1] * k, want[2] * k }; memcpy(p + 4, lr, 8); n++;
+        float rect[4] = { want[1] * sx, want[2] * sx, want[3] * sy, want[4] * sy };
+        memcpy(p + 4, rect, sizeof rect); n++;
     }
-    if (n == 10) LOG("%s: widescreen HUD for %s: kept 16:9 in the middle (the 2D layouts' projection x %.4f)", m->name, game, (double)k);
+    if (n == 10) LOG("%s: widescreen HUD for %s: kept 16:9 in the middle (the 2D layouts' projection x %.4f y %.4f)", m->name, game, (double)sx, (double)sy);
     else LOG("[RED] %s: widescreen HUD for %s: %d of 10 layout projections matched (the rest stay stretched)", m->name, game, n);
     return n;
 }
