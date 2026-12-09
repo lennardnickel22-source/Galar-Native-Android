@@ -1,0 +1,49 @@
+name: Galar Fold 0.59 APK
+on:
+  push:
+    branches: [fold-v002-059]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TURNIP: "0"
+    steps:
+      - name: Set build directory
+        run: echo "WORK=$RUNNER_TEMP/galar-build" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential python3-venv cmake ninja-build clang zlib1g-dev
+      - name: Prepare signing
+        env:
+          FOLD_KEYSTORE_B64: ${{ secrets.FOLD_KEYSTORE_B64 }}
+        run: |
+          mkdir -p "$WORK"
+          if [ -n "$FOLD_KEYSTORE_B64" ]; then
+            printf '%s' "$FOLD_KEYSTORE_B64" | base64 -d > "$WORK/debug.keystore"
+            echo "Using configured Fold signing key."
+          else
+            echo "::warning::Temporary debug signing key: later builds may not update this install. Set FOLD_KEYSTORE_B64 for stable signing."
+          fi
+      - name: Build Fold APK
+        run: bash scripts/build_apk_pc.sh
+      - name: Verify APK signature
+        run: |
+          apk=$(find "$WORK" -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          "$WORK/android-sdk/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
+          mkdir -p dist
+          cp "$apk" dist/Galar-Native-Fold-v002-059.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Galar-Native-Fold-v002-059
+          path: dist/Galar-Native-Fold-v002-059.apk
+          if-no-files-found: error
+          retention-days: 3
