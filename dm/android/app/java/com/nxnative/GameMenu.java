@@ -230,7 +230,9 @@ public final class GameMenu {
             now = !value.equals("off") && !was.equals("off");
             try { nativeSetting(key, value); } catch (UnsatisfiedLinkError e) { }   // (the touch buttons' click follows Rumble unless set apart: touch_ui.c)
         }
+        else if (key.equals("DM_ASPECT") && (value.equals("wide") || was.equals("wide"))) now = false;
         else { try { now = nativeSetting(key, value); } catch (UnsatisfiedLinkError e) { now = false; } }
+        if (key.equals("DM_ASPECT") && (value.equals("wide") || was.equals("wide"))) now = false;
         if (!now) RESTART.add(key);
     }
 
@@ -238,7 +240,8 @@ public final class GameMenu {
     private static void display(Activity a) {
         heading(a, t(a, "Screen"));
         choice(a, "DM_ASPECT", t(a, "Picture"), new String[][] { { "", "16:9", t(a, "16:9, as the game is made") }, { "fill", t(a, "Fill"), t(a, "Fill the screen (stretched)") },
-                                                                    { "20:9", "20:9", t(a, "20:9, for a widescreen mod") } });
+                                                                    { "20:9", "20:9", t(a, "20:9, for a widescreen mod") },
+            { "wide", "Fold Vollbild (experimentell)", "Kamera und Menüs an Display anpassen; Neustart erforderlich." } });
         String rec = GameSettings.profile(a)[6].equals("sgsr") ? "SGSR" : t(a, "Sharp");
         choice(a, "DM_SCALER", t(a, "Upscaling"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: this phone gets %s", rec) },
             { "sharp", t(a, "Sharp"), t(a, "Sharp: the picture upscaled with sharpening (lighter settings keep their detail)") },
