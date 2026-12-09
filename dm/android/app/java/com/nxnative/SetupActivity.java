@@ -48,7 +48,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public final class SetupActivity extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_DLC = 2, PICK_DRIVER = 3, PICK_SAVE_EXPORT = 4, PICK_SAVE_IMPORT = 5;
+    private static final int PICK_FOLDER = 1, PICK_DLC = 2, PICK_DRIVER = 3, PICK_SAVE_EXPORT = 4, PICK_SAVE_IMPORT = 5, PICK_PREPARED = 91;
     private TextView driverText;
     // the folders chosen (real paths, read in place): the ExeFS, the RomFS, and each DLC's RomFS (setup_game.py --exefs / --romfs / --dlc-dir)
     private String exefsDir, romfsDir; private final List<String> dlcDirs = new ArrayList<>();
@@ -212,6 +212,7 @@ public final class SetupActivity extends Activity {
         LinearLayout r1 = hrow(c1); pill(r1, T.t(this, "Choose a folder"), acc, 0xFFFFFFFF, v -> pick(PICK_FOLDER));
         pill(r1, T.t(this, "Add DLC"), 0xFF2A2E37, 0xFFF2F3F5, v -> pick(PICK_DLC));
         clear = pill(r1, T.t(this, "Clear"), 0xFF2A2E37, 0xFFC4C9D2, v -> clearGames());
+        pill(hrow(c1), "Vorbereitete Spieldaten importieren", acc, 0xFFFFFFFF, v -> choosePrepared());
         if (installedApp() != null) {   // the game already on the phone in another app (the PC-built Legends: Arceus app): nothing to choose
             text(c1, T.t(this, "Or use the game from the %s app already on this phone (nothing to choose):", gameName()), 13, 0xFFA9AFBA, false);
             pill(hrow(c1), T.t(this, "Set up from the installed app"), acc, 0xFFFFFFFF, v -> startSetupFromApp()); }
@@ -496,7 +497,7 @@ public final class SetupActivity extends Activity {
     private void pick(int what) { pick(what, false); }
     private void pick(int what, boolean multi) {
         if (running) { status.setText(T.t(this, "Please wait for the current setup or file copy to finish.")); return; }
-        boolean folder = what == PICK_FOLDER || what == PICK_DLC;
+        boolean folder = what == PICK_FOLDER || what == PICK_DLC || what == PICK_PREPARED;
         if (folder && !Environment.isExternalStorageManager() && !askedAccess) {   // read the folders in place: all-files access
             askedAccess = true; pickAfterAccess = what;
             status.setText(T.t(this, "Allow access to all files so the app can read your game folders where they are."));
@@ -513,6 +514,7 @@ public final class SetupActivity extends Activity {
         if (req == PICK_SAVE_EXPORT) { exportSave(data.getData()); return; }
         if (req == PICK_SAVE_IMPORT) { importSave(data.getData()); return; }
         if (req == PICK_DRIVER) { installDriver(data.getData(), nameOf(data.getData())); return; }
+        if (req == PICK_PREPARED) { String p = treePath(data.getData()); if (p == null) { status.setText("Bitte einen lokalen Sicherungsordner in Documents auswählen."); return; } importPrepared(new File(p)); return; }
         String p = treePath(data.getData());
         if (p == null) { status.setText(T.t(this, "This folder can't be read. Choose it through the phone's own storage (not Recent or Downloads).")); return; }
         File f = new File(p);
@@ -522,6 +524,97 @@ public final class SetupActivity extends Activity {
         if (req == PICK_DLC) { if (!dlcDirs.contains(p)) dlcDirs.add(p); msg = ""; }
         else msg = chooseFolder(f);
         refresh(); status.setText(msg);
+    }
+    // Fold migration: only import a completed setup into an unused game folder.
+    // Android normally blocks another app's Android/data directory. A user-created
+    // local backup in Documents is supported, without changing the source.
+    private void choosePrepared() {
+        if (running) return;
+        File old = new File(Environment.getExternalStorageDirectory(), "Android/data/com.nxnative.pokemonshield/files");
+        if (!game()[0].equalsIgnoreCase(GameSettings.games(this).get(0)[0])) old = new File(old, game()[0]);
+        if (old.canRead() && new File(old, "ready").isFile()) {
+            final File source = old;
+            new android.app.AlertDialog.Builder(this).setTitle("Vorhandene Galar-Daten übernehmen?")
+                .setMessage("Die alte Installation bleibt erhalten. Die Daten werden kopiert, nicht verschoben.")
+                .setPositiveButton("Kopieren", (d,w) -> importPrepared(source)).setNegativeButton("Abbrechen", null).show();
+        } else {
+            new android.app.AlertDialog.Builder(this).setTitle("Vorbereitete Spieldaten importieren")
+                .setMessage("Android sperrt den direkten Zugriff auf die andere App. Kopiere deren vorbereiteten Spielordner zuerst in einen zugänglichen Ordner, z. B. Documents/GalarBackup. Wähle den Ordner mit ready, RomFS und patched. Wähle vorher das passende Spiel aus.")
+                .setPositiveButton("Ordner auswählen", (d,w) -> pick(PICK_PREPARED)).setNegativeButton("Abbrechen", null).show();
+        }
+    }
+    private static boolean preparedSource(File d) {
+        return new File(d, "ready").isFile() && new File(d, "shaders.pak").isFile()
+            && new File(d, "RomFS").isDirectory() && new File(d, "patched/main.patched.bin").isFile();
+    }
+    private static void copyPreparedTree(File src, File dst) throws IOException {
+        if (java.nio.file.Files.isSymbolicLink(src.toPath())) throw new IOException("Symbolic link: " + src.getName());
+        if (src.isDirectory()) {
+            if (!dst.mkdir()) throw new IOException("Cannot create " + dst.getName());
+            File[] files = src.listFiles();
+            if (files == null) throw new IOException("Cannot read " + src.getName());
+            for (File f : files) copyPreparedTree(f, new File(dst, f.getName()));
+        } else if (src.isFile()) {
+            try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(dst)) { copy(in, out); }
+        } else throw new IOException("Cannot read " + src.getName());
+    }
+    private void importPrepared(File selected) {
+        if (running) return;
+        final File target = gameDir();
+        if (new File(target, "ready").exists() || new File(target, "RomFS").exists() || new File(target, "patched").exists()) {
+            status.setText("Import nur in eine noch nicht eingerichtete Fold-Installation möglich. Bestehende Daten werden nicht überschrieben."); return;
+        }
+        final File source = selected;
+        if (!preparedSource(source)) { status.setText("Kein vollständiger vorbereiteter Spielordner: ready, shaders.pak, RomFS oder patched fehlen."); return; }
+        running = true; refresh(); bar.setIndeterminate(true);
+        status.setText("Kopiere vorbereitete Spieldaten. Original bleibt unverändert.");
+        new Thread(() -> {
+            File stage = new File(target, ".fold-import-" + java.util.UUID.randomUUID());
+            List<File> moved = new ArrayList<>();
+            String error = null;
+            try {
+                String srcPath = source.getCanonicalPath(), dstPath = target.getCanonicalPath();
+                if (srcPath.equals(dstPath) || srcPath.startsWith(dstPath + "/") || dstPath.startsWith(srcPath + "/"))
+                    throw new IOException("Source and destination overlap");
+                if (!stage.mkdir()) throw new IOException("Cannot create import staging folder");
+                File[] files = source.listFiles();
+                if (files == null) throw new IOException("Source not readable");
+                for (File f : files) {
+                    String n = f.getName();
+                    // Other games, old process state and path-dependent setup work are not imported.
+                    if (n.matches("(?i)[0-9a-f]{16}") || n.equals("current_game") || n.equals("game_running")
+                        || n.equals("notice.txt") || n.equals("rest.json") || n.equals("rest") || n.startsWith(".fold-import-")) continue;
+                    if (new File(target, n).exists()) {
+                        if (n.equals("env.txt") || n.equals("profiles.tsv") || n.equals("current_profile")) continue;
+                        throw new IOException("Destination already contains " + n);
+                    }
+                    copyPreparedTree(f, new File(stage, n));
+                }
+                if (!preparedSource(stage)) throw new IOException("Incomplete backup");
+                File[] staged = stage.listFiles();
+                if (staged == null) throw new IOException("Cannot read staging folder");
+                // Publish ready last, so an interrupted copy cannot be mistaken for a ready setup.
+                for (File f : staged) if (!f.getName().equals("ready")) {
+                    File dest = new File(target, f.getName());
+                    if (dest.exists() || !f.renameTo(dest)) throw new IOException("Cannot install " + f.getName());
+                    moved.add(dest);
+                }
+                File ready = new File(target, "ready");
+                if (ready.exists() || !new File(stage, "ready").renameTo(ready)) throw new IOException("Cannot install ready marker");
+                moved.add(ready);
+            } catch (Exception e) {
+                error = e.getMessage();
+                for (File f : moved) deleteTree(f);
+            } finally { deleteTree(stage); }
+            final String result = error;
+            runOnUiThread(() -> {
+                running = false; bar.setIndeterminate(false); refresh();
+                if (result != null) status.setText("Import fehlgeschlagen: " + result);
+                else if (shadersOnly()) { status.setText("Daten übernommen. Shader müssen aktualisiert werden."); startShadersOnly(); }
+                else if (ready()) status.setText("Vorbereitete Daten übernommen. Du kannst spielen.");
+                else status.setText("Daten kopiert; diese Version erkennt das Setup noch nicht vollständig.");
+            });
+        }, "fold-import").start();
     }
     // a folder's sub-folder of that name in any case (exefs, ExeFS, EXEFS), or null
     private static File childDir(File d, String name) { File[] k = d.listFiles(); if (k != null) for (File c : k) if (c.isDirectory() && c.getName().equalsIgnoreCase(name)) return c; return null; }
