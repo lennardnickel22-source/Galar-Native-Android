@@ -504,7 +504,20 @@ static void edit_holds_locked(void) {
 void touch_ui_event(const AInputEvent *e, float w, float h, uint64_t *btn, int32_t s[4]) {
     touch_menu_discover_start();   // (once; nothing unless DM_TOUCH_DISCOVER=1)
     pthread_mutex_lock(&g_mu);
-    layout(w, h); back_place_locked(); g_visible = 1; g_touch_t = now_s();
+    layout(w, h); back_place_locked();
+    // A discreet settings button remains usable when a controller hides the touch controls.
+    static int menu_only = 0;
+    int action = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
+    if (!g_visible && action == AMOTION_EVENT_ACTION_DOWN &&
+        hit(C_MENU, AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0), 1.5f)) menu_only = 1;
+    if (menu_only) {
+        if (action == AMOTION_EVENT_ACTION_UP) {
+            if (hit(C_MENU, AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0), 1.5f)) { click_locked(); front_open_menu(0); }
+            menu_only = 0;
+        } else if (action == AMOTION_EVENT_ACTION_CANCEL) menu_only = 0;
+        *btn = 0; s[0] = s[1] = s[2] = s[3] = 0; pthread_mutex_unlock(&g_mu); return;
+    }
+    g_visible = 1; g_touch_t = now_s();
     if (g_edit) { edit_event(e); *btn = 0; s[0] = s[1] = s[2] = s[3] = 0; pthread_mutex_unlock(&g_mu); return; }
     int32_t act = AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_MASK;
     size_t idx = (size_t)((AMotionEvent_getAction(e) & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
@@ -800,7 +813,7 @@ int front_overlay(dm_ovl_item *it, int max, int width, int height) {
         if (g_c[C_RSTICK].shown) compass(it, &n, max, g_rstick_on ? 1.0f : idle ? ia : GESTURES_ON ? 1.0f : faint ? 0.25f : 0.75f, g_c[C_RSTICK].cx,
              g_c[C_RSTICK].cy, g_rknob_x, g_rknob_y, g_c[C_RSTICK].r);
         for (int i = 0; i < n; i++) { it[i].a *= g_opacity; it[i].galpha *= g_opacity; }
-    }
+    } else { menu_icon(it, &n, max, &g_c[C_MENU], 0.48f); }
     pthread_mutex_unlock(&g_mu);
     return n;
 }
