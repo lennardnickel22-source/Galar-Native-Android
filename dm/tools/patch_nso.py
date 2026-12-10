@@ -13,8 +13,13 @@ import struct, re, sys, os
 from itertools import combinations
 import lz4.block
 from capstone import *
+import time
+
+def progress(phase, done=None, total=None):
+    print(f'REWRITE {NAME}: {phase}' + (f' {done}/{total}' if total is not None else ''), flush=True)
 
 src, outdir, NAME = sys.argv[1], sys.argv[2], sys.argv[3]
+progress('loading module')
 d = open(src, 'rb').read()
 assert d[:4] == b'NSO0'
 flags = struct.unpack_from('<I', d, 0xc)[0]
@@ -282,6 +287,7 @@ def llsc_swaps():
         out.append((i + 4 * j, v, 0x2a1f03e0 | rs, 'status'))   # mov ws, wzr
         out.append((i + 4 * j + 4, cb, 0xd503201f, 'branch'))   # nop
     return out
+progress('exclusive instruction scan')
 for off, ow, nw, what in llsc_swaps():
     IMG[off:off + 4] = struct.pack('<I', nw)
     cuts.append((off, struct.pack('<I', ow).hex(), struct.pack('<I', nw).hex(), f'exclusive swap loop with stack stores inside → LSE swap ({what})'))
@@ -665,7 +671,10 @@ starts = sorted(x for x in starts if x < TEXT_END)
 
 # ---- Linear scan to find all rewrite points (not relying on register read/write reports) ----
 kinds = {}
+progress('instruction scan', 0, TEXT_END)
+scan = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
 for o in range(0, TEXT_END, 4):
+    if o % 0x40000 == 0: progress('instruction scan', o, TEXT_END)
     w = struct.unpack_from('<I', IMG, o)[0]
     if w & 0xFFE0001F == 0xD4000001: kinds[o] = ('svc', (w >> 5) & 0xFFFF); continue
     if w & 0xFFFFFFE0 == 0xD53BD040: kinds[o] = ('tpidr_r', None); continue
@@ -675,8 +684,8 @@ for o in range(0, TEXT_END, 4):
     if w & 0xFFFFFFE0 == 0xD53BE040: kinds[o] = ('cntvct', w & 31); continue
     # mrs xN, ctr_el0 (cache type): the Apple kernel does not expose it to user mode (SIGILL); SDK 16's nn::os::FlushDataCache reads it for the cache line size
     if w & 0xFFFFFFE0 == 0xD53B0020: kinds[o] = ('ctr', w & 31); continue
-    for ins in md.disasm(IMG[o:o + 4], o):
-        if has18(ins): kinds[o] = ('x18', None)
+    for _, _, _, operands in scan.disasm_lite(bytes(IMG[o:o + 4]), o):
+        if re.search(r'\b[xw]18\b', operands): kinds[o] = ('x18', None)
 
 # Take the instruction table per function, find the windows and jump tables
 import bisect
@@ -810,7 +819,9 @@ def disasm_fn(fa, fb):
         out += l; a = (l[-1].address + 4 if l else a) + 4
     return out
 funcs = sorted({func_of(a) for a, (k, _) in kinds.items() if k == 'x18'})
-for fa, fb in funcs:
+progress('function analysis', 0, len(funcs))
+for fi, (fa, fb) in enumerate(funcs):
+    if fi % 32 == 0: progress('function analysis', fi, len(funcs))
     insl = disasm_fn(fa, fb)
     ws = find_windows(insl)
     for wseg in ws:
@@ -862,7 +873,9 @@ for wseg in windows:
     st, lo, hi = site_window(wseg); stat('window'); put_branch(lo, st)
 for parts in retries:
     st = site_retry_window(parts); stat('retry_window'); put_branch(parts[0][0][0].address, st)
-for a in sorted(kinds):
+progress('rewriting instructions', 0, len(kinds))
+for ki, a in enumerate(sorted(kinds)):
+    if ki % 256 == 0: progress('rewriting instructions', ki, len(kinds))
     if a in done: continue
     k, arg = kinds[a]
     ins = dis(struct.unpack_from('<I', IMG, a)[0], a)

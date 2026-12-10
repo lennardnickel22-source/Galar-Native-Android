@@ -148,7 +148,8 @@ public final class SetupActivity extends Activity {
         // the app's icon with two games: the launcher, once one of them is set up; before that (the first start after installing) the setup screen, which says what to do
         else if (!running && !asked && GameSettings.games(this).size() > 1 && !readyGames().isEmpty()) { launcher(official); return; }
         else if (!running && !asked) { List<String> ready = readyGames(); if (ready.size() == 1) GameSettings.choose(this, ready.get(0)); else if (ready.size() > 1) asked = true; }
-        cleanLeftovers();   // (before the game may start straight away: a stopped setup's leftovers, in the background)
+        // Fold: unfinished extracted data is recoverable; never automatically remove it.
+        cleanLeftovers();
         if (new File(gameDir(), "ready").exists() && new File(gameDir(), "shaders.pak").exists() && !packComplete(gameDir()) && !shadersOnly())   // (a fast setup's pack: packComplete)
             Toast.makeText(this, T.t(this, "The last setup translated only part of the game's shaders, so parts of the game were not drawn. Tap Set up once more: it finishes them (the ones already done are kept)."), Toast.LENGTH_LONG).show();
         if (ready()) setupShortcut();
@@ -220,6 +221,10 @@ public final class SetupActivity extends Activity {
         LinearLayout c3 = card(root, "3", T.t(this, "Set up"), acc);
         text(c3, T.t(this, "This takes a long time on a phone: keep this screen open, ideally plugged in."), 13, 0xFFA9AFBA, false);
         setup = pill(c3, first ? T.t(this, "Set up the game") : T.t(this, "Set up again"), acc, 0xFFFFFFFF, v -> startSetup(false));
+        if (hasExtraction()) {
+            text(c3, "Vorhandene entpackte Spieldaten gefunden. Nicht erneut entpacken.", 13, 0xFFA9AFBA, false);
+            pill(c3, "Einrichtung fortsetzen (Schritt 2)", acc, 0xFFFFFFFF, v -> recoverExtraction());
+        }
         ((LinearLayout.LayoutParams) setup.getLayoutParams()).topMargin = px(10);
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); bar.setMax(600); bar.setProgressTintList(android.content.res.ColorStateList.valueOf(acc));
         c3.addView(bar, new LinearLayout.LayoutParams(-1, -2));
@@ -419,6 +424,7 @@ public final class SetupActivity extends Activity {
             for (File game : dirs) {
                 File work = new File(game, "setup_work"), log = new File(work, "setup.log");
                 if (running || (log.isFile() && System.currentTimeMillis() - log.lastModified() < 10 * 60 * 1000L)) continue;
+                if (new File(work, "extract").isDirectory()) continue; // preserve interrupted setup and its checkpoint
                 boolean keepXlate = new File(work, "translated.json").isFile();
                 List<File> w = new ArrayList<>();
                 for (File d : new File[] { work, scratchDir(this, game) }) { File[] k = d.listFiles(); if (k != null) w.addAll(Arrays.asList(k)); }
@@ -746,8 +752,21 @@ public final class SetupActivity extends Activity {
         bar.setMax(600); bar.setProgress(0); status.setText(T.t(this, "Preparing..."));
         resumes = 0; workerCap = 0; runFullSetup(new ArrayList<>(Arrays.asList("--installed", dir)));
     }
+    private boolean hasExtraction() {
+        File w = new File(gameDir(), "setup_work");
+        return new File(w, "extract/ExeFS/main").isFile() && new File(w, "extract/RomFS").isDirectory() && new File(w, "setup.log").isFile();
+    }
+    private void recoverExtraction() {
+        if (running || !hasExtraction()) return;
+        shadersOnlyRun = false; bar.setMax(600); bar.setProgress(100);
+        status.setText("Vorhandene Spieldaten werden geprüft...");
+        resumes = 0; workerCap = 0;
+        runFullSetup(new ArrayList<>(Arrays.asList("--recover-extracted")));
+    }
     private void startSetup(boolean allowDamaged) {
-        if (running || games.isEmpty()) return;
+        if (running) return;
+        if (hasExtraction()) { recoverExtraction(); return; }
+        if (games.isEmpty()) return;
         shadersOnlyRun = false;
         offerAnyway = false; anyway.setVisibility(android.view.View.GONE);
         String mixed = mixedGames(); if (mixed != null) { status.setText(mixed); return; }
@@ -896,6 +915,7 @@ public final class SetupActivity extends Activity {
                             + (pct >= 99 ? T.t(this, "Almost done with this step: its last part shows no progress and can take several minutes.") : T.t(this, "This takes a long time on a phone: keep this screen open, ideally plugged in."))); }); }
                     else if (l.startsWith("GAME ")) { String id = l.substring(5).trim(); GameSettings.choose(this, id);
                         runOnUiThread(() -> show(T.t(this, "Your files are %s: setting it up...", GameSettings.game(this)[1]))); }
+                    else if (l.startsWith("STATUS ")) runOnUiThread(() -> show(l.substring(7)));
                     else if (l.startsWith("OFFER allow-damaged")) offerAnyway = true;
                     else if (l.startsWith("FAILED")) err = l.substring(6).trim(); } catch (RuntimeException e) { } }
                 if (p.waitFor() != 0 && err == null) err = "setup stopped (" + p.exitValue() + ")";

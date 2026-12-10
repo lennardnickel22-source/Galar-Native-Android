@@ -1,4 +1,4 @@
-name: Galar Fold v003 APK
+name: Galar Fold v004 APK
 on:
   push:
     branches: [fold-v003-098]
@@ -42,10 +42,10 @@ jobs:
           test -n "$apk"
           "$WORK/android-sdk/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
           mkdir -p dist
-          cp "$apk" dist/Galar-Native-Fold-v003.apk
+          cp "$apk" dist/Galar-Native-Fold-v004.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Galar-Native-Fold-v003
-          path: dist/Galar-Native-Fold-v003.apk
+          name: Galar-Native-Fold-v004
+          path: dist/Galar-Native-Fold-v004.apk
           if-no-files-found: error
           retention-days: 3

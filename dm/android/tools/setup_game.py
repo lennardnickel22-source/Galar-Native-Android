@@ -198,6 +198,7 @@ def main():
     ap.add_argument('--scratch', help='the folder for the shader steps\' many small files (the scan\'s packages, the translation, its cache, the reflection, the raw pack): the app\'s private storage, where a file costs a fraction of what it does in shared storage (#262: 10,000 small files written in 0.5 s there, 26 s in /sdcard); default --work')
     ap.add_argument('--installed', help='the folder of an installed app\'s APKs that already hold this game (assets/game: RomFS and the rewritten code; the Legends: Arceus app built on a PC): set up from them instead of a dump')
     ap.add_argument('--flat-normals', action='store_true', help='only make the profile\'s flat normal maps (flat_normals: Legends: Arceus "No reflections") for the game set up in --out')
+    ap.add_argument('--recover-extracted', action='store_true', help='reuse a verified completed extraction; never unpack again')
     ap.add_argument('--resume', action='store_true', help='go on from the shader translation when an earlier run of this setup got that far (resume.json in --work)')
     a = ap.parse_args()
     if a.mod_shaders is not None: return mod_shaders(a)
@@ -206,7 +207,7 @@ def main():
     if a.captures:
         if a.live: live_yield()
         return captures(a)
-    if not a.shaders_only and not (a.installed or (a.keys and a.base)): ap.error('--keys and --base are needed (or --installed, --captures, or --shaders-only)')
+    if not a.shaders_only and not a.recover_extracted and not (a.installed or (a.keys and a.base)): ap.error('--keys and --base are needed (or --installed, --captures, or --shaders-only)')
     os.makedirs(a.work, exist_ok=True); os.makedirs(a.out, exist_ok=True)
     S = a.scratch or a.work; os.makedirs(S, exist_ok=True)   # the shader steps' small files (--scratch); setup.log, the unpacked game and the marks stay in --work
     log = open(os.path.join(a.work, 'setup.log'), 'a', buffering=1)
@@ -248,7 +249,7 @@ def main():
         try: run([py, os.path.join(DM, 'android/tools/vk_meta.py'), built, vk, built])
         finally: stop5.set()
     keys = os.path.join(a.keys, 'prod.keys') if a.keys else None
-    if not a.shaders_only and not a.installed and not (keys and os.path.isfile(keys)): raise RuntimeError(f'no prod.keys in {a.keys}')
+    if not a.shaders_only and not a.recover_extracted and not a.installed and not (keys and os.path.isfile(keys)): raise RuntimeError(f'no prod.keys in {a.keys}')
     ex = os.path.join(a.work, 'extract')
 
     # --resume (the setup screen, after Android stopped this setup, #51 / #52: exit 137 during the shader translation): resume.json, written once the shader scan is done,
@@ -341,29 +342,47 @@ def main():
             env=dict(env, DM_NVN_CAPTURE=os.path.join(a.out, 'nvn_capture')))
         from_app = True   # (steps 1-3 done: on to the translation)
     elif not resumed:
-        step(1)
-        if os.path.isdir(ex): shutil.rmtree(ex)
-        # the DLC unpacks into the scratch folder first: which game the files are is only known once they are unpacked, and the chosen game's own DLC (another game's
-        # when the files are the other one of the pair) must stay until this setup replaces it
-        aoc = os.path.join(a.work, 'aoc'); shutil.rmtree(aoc, ignore_errors=True)
-        # every chosen file in one run: the unpacker tells base game, update and DLC apart by their contents, not their names or the order they were chosen in
-        # (an update named without [UPD], a merged XCI, DLC chosen first all work)
-        files = [f for f in [a.base, a.update] + a.dlc if f]
-        log.write('selected files:\n')
-        for f in files:
-            try: log.write(f'  {f} ({os.path.getsize(f)} bytes)\n')
-            except OSError as e: log.write(f'  {f} (stat failed: {e})\n')
-        try:
-            free = shutil.disk_usage(a.work).free
-            log.write(f'free space at extraction start: {free} bytes\n')
-        except OSError as e: free = None; log.write(f'free-space check failed: {e}\n')
-        # the unpacked game takes about as much as the files it comes from, plus the shaders: said now, not as a failure halfway through the unpacking
-        try: need = sum(os.path.getsize(f) for f in files) + (1 << 30)
-        except OSError: need = 0
-        if free is not None and need and free < need:
-            raise RuntimeError(f'not enough free storage: the setup needs about {need / (1 << 30):.1f} GB free and the phone has {free / (1 << 30):.1f} GB. '
-                               'Free some space (or delete files you copied into the app), then set up again')
-        run([tool('nx_extract'), keys, files[0], '-', ex, '--aoc-dir', aoc] + [x for f in files[1:] for x in ('--more', f)] + (['--allow-damaged'] if a.allow_damaged else []))
+        if a.recover_extracted:
+            # Recovery is opt-in and fail-closed. A previous rewrite entry proves nx_extract returned successfully.
+            previous = open(log.name, encoding='utf-8', errors='replace').read()
+            last = previous[previous.rfind(' unpack the game\n'):] if ' unpack the game\n' in previous else previous
+            match = re.search(r'/RomFS: (\d+) files [\d.]+ MB', last)
+            if not match or ' rewrite the code' not in last:
+                raise RuntimeError('No completed extraction checkpoint in setup.log. Existing files are kept.')
+            aoc = os.path.join(a.work, 'aoc')
+            files = []
+            rr = os.path.join(ex, 'RomFS')
+            if not os.path.isdir(rr) or not os.path.isfile(os.path.join(ex, 'ExeFS', 'main')):
+                raise RuntimeError('Recovered extraction is missing RomFS or ExeFS/main. Existing files are kept.')
+            print('STATUS Checking existing extracted files (no unpacking)', flush=True)
+            count = sum(len(fs) for _, _, fs in os.walk(rr))
+            if count != int(match.group(1)):
+                raise RuntimeError(f'Recovered RomFS has {count} files, expected {match.group(1)}. Existing files are kept.')
+            log.write(f'recovery: verified {count} RomFS files; reusing extraction\n')
+        else:
+            step(1)
+            if os.path.isdir(ex): shutil.rmtree(ex)
+            # the DLC unpacks into the scratch folder first: which game the files are is only known once they are unpacked, and the chosen game's own DLC (another game's
+            # when the files are the other one of the pair) must stay until this setup replaces it
+            aoc = os.path.join(a.work, 'aoc'); shutil.rmtree(aoc, ignore_errors=True)
+            # every chosen file in one run: the unpacker tells base game, update and DLC apart by their contents, not their names or the order they were chosen in
+            # (an update named without [UPD], a merged XCI, DLC chosen first all work)
+            files = [f for f in [a.base, a.update] + a.dlc if f]
+            log.write('selected files:\n')
+            for f in files:
+                try: log.write(f'  {f} ({os.path.getsize(f)} bytes)\n')
+                except OSError as e: log.write(f'  {f} (stat failed: {e})\n')
+            try:
+                free = shutil.disk_usage(a.work).free
+                log.write(f'free space at extraction start: {free} bytes\n')
+            except OSError as e: free = None; log.write(f'free-space check failed: {e}\n')
+            # the unpacked game takes about as much as the files it comes from, plus the shaders: said now, not as a failure halfway through the unpacking
+            try: need = sum(os.path.getsize(f) for f in files) + (1 << 30)
+            except OSError: need = 0
+            if free is not None and need and free < need:
+                raise RuntimeError(f'not enough free storage: the setup needs about {need / (1 << 30):.1f} GB free and the phone has {free / (1 << 30):.1f} GB. '
+                                   'Free some space (or delete files you copied into the app), then set up again')
+            run([tool('nx_extract'), keys, files[0], '-', ex, '--aoc-dir', aoc] + [x for f in files[1:] for x in ('--more', f)] + (['--allow-damaged'] if a.allow_damaged else []))
         exefs, romfs = os.path.join(ex, 'ExeFS'), os.path.join(ex, 'RomFS')
         if not os.path.isfile(os.path.join(exefs, 'main')): raise RuntimeError(f'the dump has no main module: is it {NAME}?')
         # another game (the other one of Sword and Shield most often, #46) said so before the version check, which would otherwise ask for an update the user already chose:
@@ -405,8 +424,10 @@ def main():
         # with its rewritten code deleted)
         try: os.remove(os.path.join(a.out, 'ready'))
         except FileNotFoundError: pass
-        dst = os.path.join(a.out, 'aoc'); shutil.rmtree(dst, ignore_errors=True)
-        if os.path.isdir(aoc): shutil.move(aoc, dst)
+        dst = os.path.join(a.out, 'aoc')
+        if not a.recover_extracted or os.path.isdir(aoc):
+            shutil.rmtree(dst, ignore_errors=True)
+            if os.path.isdir(aoc): shutil.move(aoc, dst)
         aoc = dst
         # the game's icon (home screen shortcut, launcher card, recent apps) written now, not only at the very end: a setup that stops or fails later keeps it
         if os.path.isfile(os.path.join(ex, 'icon.jpg')): shutil.copyfile(os.path.join(ex, 'icon.jpg'), os.path.join(a.out, 'icon.jpg'))
@@ -415,7 +436,32 @@ def main():
         pat = os.path.join(a.out, 'patched'); shutil.rmtree(pat, ignore_errors=True); os.makedirs(pat)
         for m in PROFILE.words('modules'):
             if os.path.isfile(os.path.join(exefs, m)):
-                run([py, os.path.join(DM, 'tools/patch_nso.py'), os.path.join(exefs, m), pat, m], env=dict(env, DM_PATCH_TARGET='android'))
+                print(f'STATUS Rewrite: {m}', flush=True)
+                cmd = [py, os.path.join(DM, 'tools/patch_nso.py'), os.path.join(exefs, m), pat, m]
+                log.write('$ ' + ' '.join(cmd) + '\n')
+                # Relay stage diagnostics; a watchdog distinguishes lack of progress from a slow module.
+                with subprocess.Popen(cmd, cwd=a.bin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True, bufsize=1, env=dict(env, DM_PATCH_TARGET='android')) as proc:
+                    last_progress = [time.monotonic()]
+                    timed_out = threading.Event()
+                    finished = threading.Event()
+                    def watchdog():
+                        while not finished.wait(15):
+                            idle = int(time.monotonic() - last_progress[0])
+                            if idle >= 1200:
+                                timed_out.set(); proc.kill(); return
+                            if idle >= 60:
+                                print(f'STATUS Rewrite: {m}; no new diagnostic for {idle}s', flush=True)
+                    threading.Thread(target=watchdog, daemon=True).start()
+                    try:
+                        for line in proc.stdout:
+                            log.write(line); last_progress[0] = time.monotonic()
+                            if line.startswith('REWRITE '): print('STATUS ' + line.strip(), flush=True)
+                        rc = proc.wait()
+                    finally: finished.set()
+                    if timed_out.is_set():
+                        raise RuntimeError(f'Rewrite stalled on {m}; extracted files kept. See setup.log.')
+                    if rc: raise RuntimeError(f'Rewrite failed on {m} ({rc}); extracted files kept. See setup.log.')
 
     if not resumed:
         step(3)
